@@ -1,23 +1,128 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import {
-  FORYOU,
-  WHATS_HAPPENING,
-  removeAds,
-  removeElementByTextContent,
-  removeElementByAriaLabel,
-  removeForYouTab,
-  clickFollowingTab,
-  observeMutations,
-  main
-} from '../src/main';
+import { removeAds, removeTrends, updateHomeTabs, observeMutations } from '../src/timeline';
+
+const homeTabs = `
+  <div role="tablist">
+    <button role="tab" data-pinned-timeline="for-you" aria-selected="true">
+      <span aria-hidden="true">For you</span><span>For you</span>
+    </button>
+    <button role="tab" data-pinned-timeline="following" aria-selected="false">
+      <span aria-hidden="true">Following</span><span>Following</span>
+    </button>
+    <button role="tab" aria-selected="false">Baseball</button>
+  </div>
+`;
 
 describe('Not For Me Extension', () => {
+  let observer: MutationObserver | undefined;
+
   beforeEach(() => {
     document.body.innerHTML = '';
   });
 
   afterEach(() => {
+    observer?.disconnect();
     vi.restoreAllMocks();
+  });
+
+  it('switches from For you on an already rendered home page with duplicated labels', () => {
+    document.body.innerHTML = homeTabs;
+    const [forYou, following, custom] = document.querySelectorAll('button');
+    const click = vi.spyOn(following, 'click');
+
+    observer = observeMutations();
+
+    expect(forYou.style.display).toBe('none');
+    expect(click).toHaveBeenCalledTimes(1);
+    expect(following.style.display).toBe('');
+    expect(custom.style.display).toBe('');
+  });
+
+  it('preserves a selected custom timeline and switches when For you becomes active', async () => {
+    document.body.innerHTML = homeTabs;
+    const [forYou, following, custom] = document.querySelectorAll('button');
+    forYou.setAttribute('aria-selected', 'false');
+    custom.setAttribute('aria-selected', 'true');
+    const click = vi.spyOn(following, 'click');
+
+    observer = observeMutations();
+    expect(click).not.toHaveBeenCalled();
+
+    custom.setAttribute('aria-selected', 'false');
+    forYou.setAttribute('aria-selected', 'true');
+    await vi.waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+  });
+
+  it('handles text-labelled tabs in presentation wrappers and respects the active Following tab', () => {
+    document.body.innerHTML = `
+      <div role="tablist">
+        <div role="presentation"><div role="tab" aria-selected="false"> For You </div></div>
+        <div role="presentation"><a role="tab" aria-selected="true">Following</a></div>
+      </div>
+    `;
+    const click = vi.spyOn(document.querySelector('a')!, 'click');
+    updateHomeTabs();
+    expect(document.querySelector<HTMLElement>('[role="presentation"]')!.style.display).toBe('none');
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('only pairs tabs within the same list', () => {
+    document.body.innerHTML = `
+      <div role="tablist"><button role="tab" aria-selected="true">For you</button></div>
+      <div role="tablist"><button role="tab">Following</button></div>
+    `;
+    const [forYou, following] = document.querySelectorAll('button');
+    const click = vi.spyOn(following, 'click');
+    updateHomeTabs();
+    expect(forYou.style.display).toBe('');
+    expect(click).not.toHaveBeenCalled();
+  });
+
+  it('filters newly inserted ads by the social label without hiding ordinary posts', async () => {
+    observer = observeMutations();
+    document.body.innerHTML = `
+      <ul>
+        <li data-index="0"><div role="article"><a id="one-social" href="/brand">Ad</a></div></li>
+        <li data-index="1"><div role="article"><a id="two-social">Reposted</a><a>Ad</a></div></li>
+        <li data-index="2"><div role="article"><span>Ad</span></div></li>
+      </ul>
+    `;
+    const posts = document.querySelectorAll<HTMLElement>('[role="article"]');
+    await vi.waitFor(() => expect(posts[0].style.display).toBe('none'));
+    expect(posts[1].style.display).toBe('');
+    expect(posts[2].style.display).toBe('');
+    expect(document.querySelector('li')!.style.display).toBe('');
+  });
+
+  it('hides the entire trending panel while preserving its neighbours', () => {
+    document.body.innerHTML = `
+      <aside>
+        <section><h2>Today’s News</h2></section>
+        <section>
+          <div><h2>What’s happening</h2></div>
+          <div><section aria-labelledby="trends"><h2 id="trends">Trending now</h2></section></div>
+          <a href="/explore">Show more</a>
+        </section>
+        <section><h2>Who to follow</h2></section>
+      </aside>
+    `;
+    removeTrends();
+    const panels = document.querySelectorAll<HTMLElement>('aside > section');
+    expect(Array.from(panels, panel => panel.style.display)).toEqual(['', 'none', '']);
+  });
+
+  it('filters labelled trends and timeline cells only once', () => {
+    document.body.innerHTML = `
+      <div aria-label="Timeline: Trending now"></div>
+      <div data-testid="cellInnerDiv"><span> Trends For You </span></div>
+      <div data-testid="cellInnerDiv"><span>Another post</span></div>
+    `;
+    removeTrends();
+    expect(Array.from(document.querySelectorAll('div'), el => el.style.display)).toEqual(['none', 'none', '']);
+    observer = new MutationObserver(() => {});
+    observer.observe(document.body, { subtree: true, attributes: true });
+    removeTrends();
+    expect(observer.takeRecords()).toHaveLength(0);
   });
 
   describe('removeAds', () => {
@@ -41,212 +146,6 @@ describe('Not For Me Extension', () => {
 
       const cells = document.querySelectorAll<HTMLElement>('[data-testid="cellInnerDiv"]');
       expect(Array.from(cells, (cell) => cell.style.display)).toEqual(['none', '', '']);
-    });
-  });
-
-  describe('removeElementByTextContent', () => {
-    it('should hide elements with matching text content', () => {
-      document.body.innerHTML = `
-        <div data-testid="cellInnerDiv">
-          <span>For you</span>
-        </div>
-        <div data-testid="cellInnerDiv">
-          <span>Something else</span>
-        </div>
-      `;
-
-      removeElementByTextContent(FORYOU);
-
-      const elements = document.querySelectorAll<HTMLElement>('[data-testid="cellInnerDiv"]');
-      expect(elements[0].style.display).toBe('none');
-      expect(elements[1].style.display).not.toBe('none');
-    });
-
-    it('should handle case insensitivity', () => {
-      document.body.innerHTML = `
-        <div data-testid="cellInnerDiv">
-          <span>FOR YOU</span>
-        </div>
-      `;
-
-      removeElementByTextContent(FORYOU);
-
-      const element = document.querySelector<HTMLElement>('[data-testid="cellInnerDiv"]');
-      expect(element?.style.display).toBe('none');
-    });
-
-    it('should handle whitespace in text content', () => {
-      document.body.innerHTML = `
-        <div data-testid="cellInnerDiv">
-          <span>  for you  </span>
-        </div>
-      `;
-
-      removeElementByTextContent(FORYOU);
-
-      const element = document.querySelector<HTMLElement>('[data-testid="cellInnerDiv"]');
-      expect(element?.style.display).toBe('none');
-    });
-
-    it('should not modify elements that are already hidden', () => {
-      document.body.innerHTML = `
-        <div data-testid="cellInnerDiv" style="display: none;">
-          <span>For you</span>
-        </div>
-      `;
-
-      const element = document.querySelector<HTMLElement>('[data-testid="cellInnerDiv"]');
-      const observer = new MutationObserver(() => {});
-      observer.observe(element!, { attributes: true, attributeFilter: ['style'] });
-
-      removeElementByTextContent(FORYOU);
-
-      expect(observer.takeRecords()).toHaveLength(0);
-      observer.disconnect();
-    });
-  });
-
-  describe('removeElementByAriaLabel', () => {
-    it('should hide element with matching aria-label', () => {
-      document.body.innerHTML = `
-        <div aria-label="${WHATS_HAPPENING}">Trending content</div>
-        <div aria-label="Something else">Other content</div>
-      `;
-
-      removeElementByAriaLabel(WHATS_HAPPENING);
-
-      const elements = document.querySelectorAll<HTMLElement>('div');
-      expect(elements[0].style.display).toBe('none');
-      expect(elements[1].style.display).not.toBe('none');
-    });
-
-    it('should do nothing if no element with matching aria-label is found', () => {
-      document.body.innerHTML = `
-        <div aria-label="Something else">Other content</div>
-      `;
-
-      expect(() => {
-        removeElementByAriaLabel('Non-existent label');
-      }).not.toThrow();
-    });
-  });
-
-  describe('removeForYouTab', () => {
-    it('should hide the For You tab', () => {
-      document.body.innerHTML = `
-        <div role="tablist">
-          <div>For you</div>
-          <div>Following</div>
-        </div>
-      `;
-
-      const tabList = document.querySelector<HTMLElement>('[role="tablist"]');
-      removeForYouTab(tabList);
-
-      const forYouTab = Array.from(tabList!.childNodes).find(
-        (node) => (node as HTMLElement).textContent?.trim().toLowerCase() === FORYOU
-      ) as HTMLElement;
-
-      expect(forYouTab.style.display).toBe('none');
-    });
-
-    it('should do nothing if tab is null', () => {
-      expect(() => {
-        removeForYouTab(null);
-      }).not.toThrow();
-    });
-
-    it('should do nothing if For You tab is not found', () => {
-      document.body.innerHTML = `
-        <div role="tablist">
-          <div>Following</div>
-          <div>Other tab</div>
-        </div>
-      `;
-
-      const tabList = document.querySelector<HTMLElement>('[role="tablist"]');
-
-      expect(() => removeForYouTab(tabList)).not.toThrow();
-    });
-  });
-
-  describe('clickFollowingTab', () => {
-    it('should click the Following tab if found', () => {
-      document.body.innerHTML = `
-        <a role="tab">For you</a>
-        <a role="tab">Following</a>
-      `;
-
-      const followingTab = document.querySelectorAll<HTMLElement>('a[role="tab"]')[1];
-      const clickSpy = vi.spyOn(followingTab, 'click' as any);
-
-      clickFollowingTab();
-
-      expect(clickSpy).toHaveBeenCalledTimes(1);
-    });
-
-    it('should use requestAnimationFrame if Following tab is not found', () => {
-      document.body.innerHTML = `
-        <a role="tab">For you</a>
-        <a role="tab">Something else</a>
-      `;
-
-      const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
-
-      clickFollowingTab();
-
-      expect(rafSpy).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  describe('observeMutations', () => {
-    it('should hide ads inserted after observation starts', () => {
-      const observer = vi.spyOn(window, 'MutationObserver').mockImplementation(function () {
-        return { observe: vi.fn(), disconnect: vi.fn() } as unknown as MutationObserver;
-      });
-      observeMutations();
-
-      document.body.innerHTML = `
-        <div data-testid="cellInnerDiv">
-          <div data-testid="placementTracking">
-            <article data-testid="tweet"><button>Ad from example.com</button></article>
-          </div>
-        </div>
-      `;
-      const callback = observer.mock.calls[0][0];
-      callback([], observer.mock.instances[0]);
-
-      expect(document.querySelector<HTMLElement>('[data-testid="cellInnerDiv"]')!.style.display).toBe('none');
-    });
-
-    it('should set up a MutationObserver on the document body', () => {
-      const observeSpy = vi.fn();
-      window.MutationObserver = vi.fn().mockImplementation(function () {
-        return {
-          observe: observeSpy,
-          disconnect: vi.fn(),
-        };
-      });
-
-      observeMutations();
-
-      expect(window.MutationObserver).toHaveBeenCalled();
-      expect(observeSpy).toHaveBeenCalledWith(document.body, { childList: true, subtree: true });
-    });
-  });
-
-  describe('main', () => {
-    it('should initialize the extension', () => {
-      window.MutationObserver = vi.fn().mockImplementation(function () {
-        return {
-          observe: vi.fn(),
-          disconnect: vi.fn(),
-        };
-      });
-
-      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(vi.fn());
-
-      expect(() => main()).not.toThrow();
     });
   });
 });
